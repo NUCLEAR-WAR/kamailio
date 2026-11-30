@@ -105,6 +105,8 @@ smsdump();
 		<para><emphasis>$smsbody</emphasis></para>
 		<para><emphasis>$rpdata(key)</emphasis></para>
 		<para><emphasis>$tpdu(key)</emphasis></para>
+		<para><emphasis>$smsparts</emphasis></para>
+		<para><emphasis>$cpim(key)</emphasis></para>
 	</listitem>
 	</itemizedlist>
 	<para>The text in <emphasis>$tpdu(payload)</emphasis> is UTF-8. It is
@@ -227,6 +229,61 @@ smsdump();
 		"received" or 70 "validity period expired".</para>
 	</listitem>
 	</itemizedlist>
+	<para><emphasis>$cpim(key)</emphasis> reads the body of a SIP MESSAGE
+	of type message/cpim (RFC 3862), the format of an instant message that
+	a gateway interworks with short messages (3GPP TS 29.311). It is null
+	when the body is no well-formed Message/CPIM or does not have the
+	header.</para>
+	<itemizedlist>
+	<listitem>
+		<para><emphasis>$cpim(from)</emphasis>,
+		<emphasis>$cpim(to)</emphasis> - the URI of the From and of the
+		first To header. <emphasis>$cpim(datetime)</emphasis> - the
+		DateTime header.</para>
+	</listitem>
+	<listitem>
+		<para><emphasis>$cpim(message_id)</emphasis> - the Message-ID
+		header of the namespace urn:ietf:params:imdn (RFC 5438), whatever
+		prefix the NS header of the message gives that namespace.
+		<emphasis>$cpim(message_id_xml)</emphasis> - the same with the
+		characters &amp; &lt; &gt; written as XML entities, for the
+		&lt;message-id&gt; element of a notification.</para>
+	</listitem>
+	<listitem>
+		<para><emphasis>$cpim(disposition)</emphasis> - the
+		Disposition-Notification header as received.
+		<emphasis>$cpim(notify)</emphasis> - the notifications it asks for
+		as a number: 1 positive-delivery, 2 negative-delivery, 4 display,
+		8 processing, added up; 0 for none.</para>
+	</listitem>
+	<listitem>
+		<para><emphasis>$cpim(content_type)</emphasis>,
+		<emphasis>$cpim(content_disposition)</emphasis>,
+		<emphasis>$cpim(encoding)</emphasis> - the Content-Type,
+		Content-Disposition and Content-Transfer-Encoding headers of the
+		content. <emphasis>$cpim(body)</emphasis> - the content, for an
+		instant message its text. A notification has the content type
+		message/imdn+xml and the content disposition "notification".</para>
+	</listitem>
+	</itemizedlist>
+	<example>
+	<title>An instant message sent on as short message</title>
+	<programlisting format="linespecific">
+...
+if (is_method("MESSAGE") &amp;&amp; $cT =~ "^message/cpim"
+		&amp;&amp; $cpim(content_type) =~ "^text/plain") {
+	$tpdu(auto_alphabet) = 1;
+	$tpdu(payload) = $cpim(body);
+	$var(delivery) = $cpim(notify) &amp; 3;
+	if ($var(delivery) != 0) {
+		# TP-SRI: the sender asked for a delivery notification
+		$tpdu(flags) = 32;
+	}
+	...
+}
+...
+</programlisting>
+	</example>
 	</section>
 
 </chapter>

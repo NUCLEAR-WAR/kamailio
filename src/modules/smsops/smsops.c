@@ -29,6 +29,7 @@
 #include "../../core/mod_fix.h"
 
 #include "smsops_impl.h"
+#include "smsops_cpim.h"
 
 MODULE_VERSION
 
@@ -41,6 +42,8 @@ static pv_export_t mod_pvs[] = {
 				pv_parse_tpdu_name, 0, 0, 0},
 	{{"smsbody", sizeof("smsbody") - 1}, PVT_OTHER, pv_sms_body, 0, 0, 0, 0, 0},
 	{{"smsparts", sizeof("smsparts") - 1}, PVT_OTHER, pv_sms_parts, 0, 0, 0, 0, 0},
+	{{"cpim", sizeof("cpim") - 1}, PVT_OTHER, pv_get_cpim, 0,
+		pv_parse_cpim_name, 0, 0, 0},
 
 	{{0, 0}, 0, 0, 0, 0, 0, 0, 0}
 };
