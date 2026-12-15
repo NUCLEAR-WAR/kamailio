@@ -365,16 +365,13 @@ static int w_dlg_get(struct sip_msg *msg, char *ci, char *ft, char *tt)
 	if(dlg == NULL)
 		return -1;
 
-	/*
-		note: we should unref the dlg here (from get_dlg). BUT, because we are setting the current dialog
-		we can ignore the unref... instead of unreffing and reffing again for the set_current_dialog. NB.
-		this function is generally called from the cfg file. If used via API, remember to unref the dlg
-		afterwards
-	*/
-
 	set_current_dialog(msg, dlg);
-	_dlg_ctx.dlg = dlg;
+	/* keep the id only, as the dialog module does: $dlg(...) and the
+	 * dlg_*flag() functions look the dialog up again */
+	_dlg_ctx.get_iuid.h_entry = dlg->h_entry;
+	_dlg_ctx.get_iuid.h_id = dlg->h_id;
 	_dlg_ctx.dir = dir;
+	dlg_release(dlg);
 	return 1;
 }
 
@@ -802,6 +799,7 @@ static int w_get_profile_size2(struct sip_msg *msg, char *profile, char *result)
 static int w_dlg_setflag(struct sip_msg *msg, char *flag, char *s2)
 {
 	dlg_ctx_t *dctx;
+	dlg_cell_t *dlg;
 	int val;
 
 	if(fixup_get_ivalue(msg, (gparam_p)flag, &val) != 0) {
@@ -814,14 +812,17 @@ static int w_dlg_setflag(struct sip_msg *msg, char *flag, char *s2)
 		return -1;
 
 	dctx->flags |= 1 << val;
-	if(dctx->dlg)
-		dctx->dlg->sflags |= 1 << val;
+	if((dlg = dlg_ctx_get_dlg()) != NULL) {
+		dlg->sflags |= 1 << val;
+		dlg_release(dlg);
+	}
 	return 1;
 }
 
 static int w_dlg_resetflag(struct sip_msg *msg, char *flag, str *s2)
 {
 	dlg_ctx_t *dctx;
+	dlg_cell_t *dlg;
 	int val;
 
 	if(fixup_get_ivalue(msg, (gparam_p)flag, &val) != 0) {
@@ -835,14 +836,17 @@ static int w_dlg_resetflag(struct sip_msg *msg, char *flag, str *s2)
 		return -1;
 
 	dctx->flags &= ~(1 << val);
-	if(dctx->dlg)
-		dctx->dlg->sflags &= ~(1 << val);
+	if((dlg = dlg_ctx_get_dlg()) != NULL) {
+		dlg->sflags &= ~(1 << val);
+		dlg_release(dlg);
+	}
 	return 1;
 }
 
 static int w_dlg_isflagset(struct sip_msg *msg, char *flag, str *s2)
 {
 	dlg_ctx_t *dctx;
+	dlg_cell_t *dlg;
 	int val;
 
 	if(fixup_get_ivalue(msg, (gparam_p)flag, &val) != 0) {
@@ -855,8 +859,11 @@ static int w_dlg_isflagset(struct sip_msg *msg, char *flag, str *s2)
 	if((dctx = dlg_get_dlg_ctx()) == NULL)
 		return -1;
 
-	if(dctx->dlg)
-		return (dctx->dlg->sflags & (1 << val)) ? 1 : -1;
+	if((dlg = dlg_ctx_get_dlg()) != NULL) {
+		val = (dlg->sflags & (1 << val)) ? 1 : -1;
+		dlg_release(dlg);
+		return val;
+	}
 	return (dctx->flags & (1 << val)) ? 1 : -1;
 }
 
@@ -882,11 +889,15 @@ static int w_dlg_terminate(struct sip_msg *msg, char *side, char *r)
 		return -1;
 	}
 
-	if(!dlg_terminate(dlg, msg, &reason, n, NULL)) {
+	if(dlg_terminate(dlg, msg, &reason, n, NULL) < 0) {
 		LM_DBG("Failed to terminate dialog\n");
+		/* the reference of dlg_get_msg_dialog() */
+		dlg_release(dlg);
 		return -1;
 	}
 
+	/* the reference of dlg_get_msg_dialog(); each BYE keeps its own */
+	dlg_release(dlg);
 	return 1;
 }
 

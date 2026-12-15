@@ -216,9 +216,9 @@ void bye_reply_cb(struct cell *t, int type, struct tmcb_params *ps)
 		run_dlg_callbacks(
 				DLGCB_TERMINATED, dlg, ps->req, ps->rpl, DLG_DIR_NONE, 0);
 
-		/* derefering the dialog */
-		unref_dlg(dlg,
-				unref); /*removed the extra +1 on the unref that is usually added in the unref of next_state_dlg */
+		/* derefering the dialog: the state change, the timer and the
+		 * reference send_bye() took for this BYE (as in the dialog module) */
+		unref_dlg(dlg, unref + 1);
 	}
 
 	if(new_state == DLG_STATE_DELETED && old_state == DLG_STATE_DELETED) {
@@ -226,7 +226,7 @@ void bye_reply_cb(struct cell *t, int type, struct tmcb_params *ps)
 		if(dlg_db_mode)
 			remove_dialog_in_from_db(dlg);
 
-		/* force delete from mem */
+		/* release the reference send_bye() took for this BYE */
 		unref_dlg(dlg, 1);
 	}
 }
