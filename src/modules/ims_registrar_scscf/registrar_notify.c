@@ -1968,6 +1968,7 @@ void create_notifications(udomain_t *_t, impurecord_t *r_passed,
 						|| event_type == IMS_REGISTRAR_CONTACT_UNREGISTERED
 						|| event_type
 								   == IMS_REGISTRAR_CONTACT_UNREGISTERED_IMPLICIT
+						|| event_type == IMS_REGISTRAR_CONTACT_DEACTIVATED
 						|| event_type == IMS_REGISTRAR_CONTACT_DEREGISTERED);
 		if(s->expires <= act_time) {
 			terminate = 1;
