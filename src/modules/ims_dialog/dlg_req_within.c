@@ -441,6 +441,8 @@ int w_api_terminate_dlg(
 	struct dlg_cell *dlg;
 
 	unsigned int dir = DLG_DIR_NONE;
+	int ret;
+
 	dlg = get_dlg(callid, ftag, ttag, &dir); //increments ref count!
 
 	if(!dlg) {
@@ -448,9 +450,13 @@ int w_api_terminate_dlg(
 		return -1;
 	}
 
+	ret = dlg_terminate(dlg, NULL, reason, 2, hdrs);
+	/* release the lookup reference only now: a BYE reply handled in
+	 * another process may otherwise free the dialog before the BYE to
+	 * the other side is sent */
 	unref_dlg(dlg, 1);
 
-	return dlg_terminate(dlg, NULL, reason, 2, hdrs);
+	return ret;
 }
 
 int dlg_bye_all(struct dlg_cell *dlg, str *hdrs)
@@ -476,6 +482,7 @@ int w_api_lookup_terminate_dlg(
 		unsigned int h_entry, unsigned int h_id, str *hdrs)
 {
 	struct dlg_cell *dlg;
+	int ret;
 
 	dlg = lookup_dlg(h_entry, h_id); //increments ref count!
 
@@ -484,7 +491,9 @@ int w_api_lookup_terminate_dlg(
 		return -1;
 	}
 
+	ret = dlg_terminate(dlg, NULL, NULL /*reason*/, 2, hdrs);
+	/* the lookup reference is released after the BYEs are sent */
 	unref_dlg(dlg, 1);
 
-	return dlg_terminate(dlg, NULL, NULL /*reason*/, 2, hdrs);
+	return ret;
 }

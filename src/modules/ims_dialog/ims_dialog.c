@@ -1045,18 +1045,21 @@ static void rpc_end_dlg_entry_id(rpc_t *rpc, void *c)
 		return;
 	}
 
-	unref_dlg(dlg, 1);
 	LM_DBG("Setting reason to [%.*s] and extra headers to [%.*s]\n", reason.len,
 			reason.s, rpc_extra_hdrs.len, rpc_extra_hdrs.s);
 	dlg_terminate(dlg, NULL, &reason /*reason*/, 2, &rpc_extra_hdrs);
+	/* the lookup reference is released after the BYEs are sent */
+	unref_dlg(dlg, 1);
 }
 
 static void rpc_end_all_active_dlg(rpc_t *rpc, void *c)
 {
-	struct dlg_cell *dlg = NULL, *dlg_to_term = NULL;
-	dlg_entry_t entry;
+	struct dlg_cell *dlg = NULL;
+	struct dlg_cell **dlgs = NULL;
+	struct dlg_entry *entry;
 
 	unsigned int i_count = 0, h_index = 0;
+	size_t n = 0, i = 0;
 
 	str rpc_extra_hdrs = {0, 0};
 	str dfl_rpc_extra_hdrs = {"Reason: mi_terminated\r\n", 23};
@@ -1075,19 +1078,55 @@ static void rpc_end_all_active_dlg(rpc_t *rpc, void *c)
 			reason.s, rpc_extra_hdrs.len, rpc_extra_hdrs.s);
 
 	for(h_index = 0; h_index < d_table->size; h_index++) {
-		entry = d_table->entries[h_index];
-		dlg_to_term = entry.first;
-		for(; dlg_to_term;) {
-			dlg = dlg_to_term->next;
-			if(dlg_to_term->state == DLG_STATE_CONFIRMED) {
-				unref_dlg(dlg_to_term, 1);
+		entry = &d_table->entries[h_index];
+		/* take a reference on each confirmed dialog under the entry lock
+		 * and send the BYEs without it: a BYE reply may free the dialog
+		 * or change the list while it is walked */
+		dlg_lock(d_table, entry);
+		n = 0;
+		for(dlg = entry->first; dlg; dlg = dlg->next) {
+			if(dlg->state == DLG_STATE_CONFIRMED)
+				n++;
+		}
+		if(n == 0) {
+			dlg_unlock(d_table, entry);
+			continue;
+		}
+		if(n > (size_t)-1 / sizeof(*dlgs)) {
+			dlg_unlock(d_table, entry);
+			LM_ERR("dialog snapshot is too large\n");
+			rpc->fault(c, 500, "Too many dialogs");
+			return;
+		}
+		dlgs = (struct dlg_cell **)pkg_malloc(n * sizeof(*dlgs));
+		if(dlgs == NULL) {
+			dlg_unlock(d_table, entry);
+			PKG_MEM_ERROR;
+			rpc->fault(c, 500, "No more memory");
+			return;
+		}
+		n = 0;
+		for(dlg = entry->first; dlg; dlg = dlg->next) {
+			if(dlg->state == DLG_STATE_CONFIRMED) {
+				/* ref_dlg() would take this entry lock again. */
+				dlg->ref++;
+				LM_DBG("ref dlg %p with 1 -> %d\n", dlg, dlg->ref);
+				dlgs[n++] = dlg;
+			}
+		}
+		dlg_unlock(d_table, entry);
+
+		for(i = 0; i < n; i++) {
+			if(dlgs[i]->state == DLG_STATE_CONFIRMED) {
 				rpc_extra_hdrs = dfl_rpc_extra_hdrs;
-				dlg_terminate(dlg_to_term, NULL, &reason /*reason*/, 2,
-						&rpc_extra_hdrs);
+				dlg_terminate(
+						dlgs[i], NULL, &reason /*reason*/, 2, &rpc_extra_hdrs);
 				i_count++;
 			}
-			dlg_to_term = dlg;
+			unref_dlg(dlgs[i], 1);
 		}
+		pkg_free(dlgs);
+		dlgs = NULL;
 	}
 	LM_DBG("Terminated %d active dialogs from rpc call", i_count);
 }
