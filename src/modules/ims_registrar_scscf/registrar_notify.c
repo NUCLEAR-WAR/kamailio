@@ -1271,6 +1271,22 @@ done:
 	return ret;
 }
 
+/* RFC 6665 4.2.1.4 and 4.4.1: an ended usage cannot be refreshed
+ * while its record awaits timer removal. Called with the domain locked.
+ * Match by dialog identifiers, not Contact: a refresh may change its target. */
+static int reg_subscription_active(
+		impurecord_t *r, str *callid, str *ttag, str *ftag)
+{
+	reg_subscriber *s;
+
+	for(s = r->shead; s; s = s->next) {
+		if(s->event == IMS_EVENT_REG && STR_EQ(s->call_id, *callid)
+				&& STR_EQ(s->to_tag, *ttag) && STR_EQ(s->from_tag, *ftag))
+			return s->expires > time(NULL);
+	}
+	return 0;
+}
+
 /**
  * Save this subscription.
  * @param msg - the SIP SUBSCRIBE message
@@ -1294,6 +1310,7 @@ int subscribe_to_reg(struct sip_msg *msg, char *_t, char *str2)
 	subscriber_data_t subscriber_data;
 
 	int event_type = IMS_REGISTRAR_NONE;
+	int initial_subscribe;
 
 	int rt = 0;
 
@@ -1358,6 +1375,8 @@ int subscribe_to_reg(struct sip_msg *msg, char *_t, char *str2)
 		goto doneorerror;
 	}
 
+	initial_subscribe = (ttag.len == 0);
+
 	//check if SUBSCRIBE is initial or SUBSEQUENT
 	if(ttag.len == 0) {
 		LM_DBG("Msg has no ttag - this is initial subscribe\n");
@@ -1382,18 +1401,9 @@ int subscribe_to_reg(struct sip_msg *msg, char *_t, char *str2)
 			ret = CSCF_RETURN_FALSE;
 			goto doneorerror;
 		}
-		if(res == 0) {
-			LM_INFO("No subscription for dialog with callid <%.*s>, ttag "
-					"<%.*s> and ftag <%.*s> - replying 481\n",
-					callid.len, callid.s, ttag.len, ttag.s, ftag.len, ftag.s);
-			if(subscribe_reply(msg, 481, MSG_REG_SUBSCRIBE_GONE, 0, 0) < 0) {
-				LM_ERR("Unable to reply 481 to SUBSCRIBE\n");
-				ret = CSCF_RETURN_FALSE;
-			} else {
-				ret = CSCF_RETURN_SUBSCRIPTION_GONE;
-			}
-			goto doneorerror;
-		}
+		if(res == 0)
+			goto subscription_gone;
+
 		event_type = IMS_REGISTRAR_SUBSEQUENT_SUBSCRIBE;
 	}
 
@@ -1482,6 +1492,8 @@ int subscribe_to_reg(struct sip_msg *msg, char *_t, char *str2)
 					"subscribed too, This a problem we shouldn't get here as "
 					"offline users should have been assigned in config file\n");
 			ul.unlock_udomain(domain, &presentity_uri);
+			if(!initial_subscribe)
+				goto subscription_gone;
 			ret = CSCF_RETURN_FALSE;
 			goto doneorerror;
 		}
@@ -1490,6 +1502,13 @@ int subscribe_to_reg(struct sip_msg *msg, char *_t, char *str2)
 			   "[%.*s]\n",
 				presentity_impurecord->public_identity.len,
 				presentity_impurecord->public_identity.s);
+
+		if(!initial_subscribe
+				&& !reg_subscription_active(
+						presentity_impurecord, &callid, &ttag, &ftag)) {
+			ul.unlock_udomain(domain, &presentity_uri);
+			goto subscription_gone;
+		}
 
 		res = ul.get_subscriber(presentity_impurecord, &presentity_uri,
 				&watcher_contact, event_i, &reg_subscriber);
@@ -1581,6 +1600,8 @@ int subscribe_to_reg(struct sip_msg *msg, char *_t, char *str2)
 			LM_DBG("usrloc does not have impurecord for presentity being "
 				   "subscribed too, we should create one.... TODO\n");
 			ul.unlock_udomain(domain, &presentity_uri);
+			if(!initial_subscribe)
+				goto subscription_gone;
 			goto doneorerror;
 		}
 		LM_DBG("Received impurecord for presentity being unsubscribed to "
@@ -1589,6 +1610,13 @@ int subscribe_to_reg(struct sip_msg *msg, char *_t, char *str2)
 				presentity_impurecord->public_identity.s);
 		//        //get the subscription if it exists
 		LM_DBG("Getting subscription s from usrloc\n");
+
+		if(!initial_subscribe
+				&& !reg_subscription_active(
+						presentity_impurecord, &callid, &ttag, &ftag)) {
+			ul.unlock_udomain(domain, &presentity_uri);
+			goto subscription_gone;
+		}
 
 		res = ul.get_subscriber(presentity_impurecord, &presentity_uri,
 				&watcher_contact, event_i, &reg_subscriber);
@@ -1633,6 +1661,19 @@ int subscribe_to_reg(struct sip_msg *msg, char *_t, char *str2)
 		LM_DBG("Sending 200 OK to subscribing user\n");
 		subscribe_reply(
 				msg, 200, MSG_REG_UNSUBSCRIBE_OK, &expires, &scscf_name_str);
+	}
+
+	goto doneorerror;
+
+subscription_gone:
+	LM_INFO("No active reg subscription for dialog with callid <%.*s>, "
+			"ttag <%.*s> and ftag <%.*s> - replying 481\n",
+			callid.len, callid.s, ttag.len, ttag.s, ftag.len, ftag.s);
+	if(subscribe_reply(msg, 481, MSG_REG_SUBSCRIBE_GONE, 0, 0) < 0) {
+		LM_ERR("Unable to reply 481 to SUBSCRIBE\n");
+		ret = CSCF_RETURN_FALSE;
+	} else {
+		ret = CSCF_RETURN_SUBSCRIPTION_GONE;
 	}
 
 doneorerror:
