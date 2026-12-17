@@ -342,6 +342,14 @@ int dlg_terminate(struct dlg_cell *dlg, struct sip_msg *msg, str *reason,
 		return -1;
 	}
 
+	if(dlg->state == DLG_STATE_DELETED) {
+		/* a BYE ended the dialog first; the early-dialog path below must
+		 * not use dlg->transaction, which may refer to a freed transaction */
+		LM_DBG("dialog %p [%u:%u] already ended\n", dlg, dlg->h_entry,
+				dlg->h_id);
+		return 1;
+	}
+
 	if(!extra_hdrs)
 		extra_hdrs = &default_extra_headers;
 
