@@ -79,12 +79,14 @@
 #include "userdata_parser.h"
 #include "../../lib/ims/ims_getters.h"
 #include "registrar_notify.h"
+#include "usrloc_cb.h"
 
 #include "cxdx_sar.h"
 
 extern struct tm_binds tmb;
 extern int
 		store_data_on_dereg; /**< should we store SAR user data on de-registration  */
+extern int sar_per_impi; /**< SAR for each IMPI that leaves a shared IMPU */
 
 extern int ue_unsubscribe_on_dereg;
 extern int user_data_always;
@@ -892,6 +894,53 @@ int get_number_of_valid_contacts(impurecord_t *impu)
 	return ret;
 }
 
+/**
+ * Whether impi has no valid contact left for an IMPU while another IMPI has
+ * @param impu - the record, its domain slot must be locked and no contact slot
+ * @param impi - the IMPI that de-registers
+ * @param remaining - if not NULL, set to a pkg copy of the IMPI of a remaining
+ * contact, which the caller frees; empty if there is none or no memory
+ * @return 1 if so, 0 if not or if a contact without IMPI leaves it open
+ */
+static int impi_left_shared_impu(impurecord_t *impu, str *impi, str *remaining)
+{
+	impu_contact_t *link;
+	ucontact_t *c;
+	int valid, same;
+	int others = 0;
+
+	if(remaining)
+		*remaining = (str)STR_NULL;
+	if(!impi || !impi->s || impi->len <= 0)
+		return 0;
+	get_act_time();
+	for(link = impu->linked_contacts.head; link; link = link->next) {
+		c = link->contact;
+		same = 0;
+		/* a REGISTER changes state and IMPI under the slot lock */
+		ul.lock_contact_slot_i(c->sl);
+		valid = VALID_CONTACT(c, act_time);
+		if(valid) {
+			same = c->private_identity.len <= 0
+				   || STR_EQ(c->private_identity, *impi);
+			if(!same && remaining && !remaining->s
+					&& pkg_str_dup(remaining, &c->private_identity) < 0)
+				*remaining = (str)STR_NULL;
+		}
+		ul.unlock_contact_slot_i(c->sl);
+		if(same) {
+			if(remaining && remaining->s) {
+				pkg_free(remaining->s);
+				*remaining = (str)STR_NULL;
+			}
+			return 0;
+		}
+		if(valid)
+			others = 1;
+	}
+	return others;
+}
+
 static int store_explicit_dereg_contact(dereg_contact_t *dereg, int num_dereg,
 		str **explicit_dereg_contact, int *num_explicit_dereg_contact)
 {
@@ -1276,6 +1325,7 @@ static int update_contacts_sar_user_deregistration(struct sip_msg *msg,
 	int sos, ret = -1;
 	qvalue_t qvalue;
 	str *explicit_dereg_contact = NULL;
+	str remaining_impi = STR_NULL;
 	ucontact_t *ucontact;
 
 	/* Keep this IMPU's links stable through selection, preparation and commit.
@@ -1372,11 +1422,15 @@ static int update_contacts_sar_user_deregistration(struct sip_msg *msg,
 		for(k = 0; k < num_dereg; k++)
 			clean_watchers(_d, public_identity, NULL, dereg[k].binding);
 	}
-	/* The existing aggregate-contact SAR decision is unchanged. */
 	remaining = get_number_of_valid_contacts(impu_rec);
 	LM_DBG("After de-registration, IMPU <%.*s> has %d valid binding(s)\n",
 			STR_FMT(public_identity), remaining);
 	ret = remaining > 0 ? 1 : 2;
+	/* TS 29.228 6.1.2.1: for a shared Public User Identity the HSS is
+	 * informed for each Private User Identity that is de-registered. */
+	if(sar_per_impi && ret == 1
+			&& impi_left_shared_impu(impu_rec, private_identity, NULL))
+		ret = 4;
 	subscription = impu_rec->s;
 	if(subscription) {
 		ul.lock_subscription(subscription);
@@ -1438,6 +1492,14 @@ static int update_contacts_sar_user_deregistration(struct sip_msg *msg,
 				LM_DBG("After implicit de-registration, IMPU <%.*s> has %d "
 					   "valid binding(s)\n",
 						STR_FMT(&pi->public_identity), remaining);
+				if(sar_per_impi
+						&& impi_left_shared_impu(
+								tmp_impu_rec, private_identity, &remaining_impi)
+						&& remaining_impi.s) {
+					set_impu_owner(tmp_impu_rec, &remaining_impi);
+					pkg_free(remaining_impi.s);
+					remaining_impi = (str)STR_NULL;
+				}
 				if(remaining == 0
 						&& ul.update_impurecord(_d, 0, tmp_impu_rec, reg_state,
 								   0 /* do not send SAR on delete */, -1, 0, 0,
@@ -1807,6 +1869,8 @@ static int update_contacts_sar_script(struct sip_msg *msg, udomain_t *_d,
  * @param contact_header
  * @return  1 - success(contacts left) - unregistered contacts and remaining contacts in contact buffer for reply message
  *          2 - success(no contacts left)
+ *          3 - no contact associated with the de-registration
+ *          4 - success(contacts left, but none of this IMPI, see sar_per_impi)
  *          <=0 - on failure
  */
 
@@ -2251,6 +2315,12 @@ int save(struct sip_msg *msg, char *str1, char *route, int _cflags)
 				//send sar
 				LM_DBG("no contacts left after explicit de-registration, doing "
 					   "SAR\n");
+			} else if(res == 4) {
+				//send sar, the other IMPI stays registered
+				LM_DBG("no contact of <%.*s> left for the shared <%.*s>, "
+					   "doing SAR for this IMPI\n",
+						contact_impi.len, contact_impi.s, public_identity.len,
+						public_identity.s);
 			} else { //res=1
 				//still contacts left so return success
 				LM_DBG("contacts still available after deregister.... not "

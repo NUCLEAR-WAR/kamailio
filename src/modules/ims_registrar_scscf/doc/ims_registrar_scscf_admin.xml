@@ -710,6 +710,35 @@ event_route[tm:branch-failure:flow] {
     </section>
 
     <section>
+      <title>sar_per_impi (int)</title>
+
+      <para>UEs with different Private User Identities can share a Public
+      User Identity. With 1, the HSS is informed for each of them: when the
+      last contact of a Private User Identity is de-registered by the UE or
+      expires while another Private User Identity still has a contact, a SAR
+      is sent for the one that has left (3GPP TS 29.228 6.1.2.1). The Public
+      User Identity stays registered. With 0, a SAR is only sent when the
+      Public User Identity has no contact left, and the HSS keeps the other
+      Private User Identities as registered.</para>
+
+      <para>The HSS must keep the registration state for each Private User
+      Identity. One that does not could treat the Public User Identity as not
+      registered after the first SAR. Contacts removed by a reg event report
+      of the P-CSCF, by an RPC command or by the contact limit are not
+      covered.</para>
+
+      <para><emphasis> Default value 0.</emphasis></para>
+
+      <example>
+        <title>Set <varname>sar_per_impi</varname> parameter</title>
+
+        <programlisting format="linespecific">...
+        modparam("ims_registrar_scscf", "sar_per_impi", 1)
+...</programlisting>
+      </example>
+    </section>
+
+    <section>
       <title>cxdx_dest_realm (string)</title>
 
       <para>Destination realm to be used in Diameter messages</para>

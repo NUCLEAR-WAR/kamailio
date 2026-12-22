@@ -102,6 +102,8 @@ char *scscf_user_data_xsd =
 int scscf_support_wildcardPSI = 0;
 int sar_on_unreg_expiry =
 		0; /**< send SAR when the profile of an unregistered identity is dropped */
+int sar_per_impi =
+		0; /**< inform the HSS of the de-registration of each IMPI sharing an IMPU */
 int store_data_on_dereg =
 		0; /**< should we store SAR data on de-registration  */
 unsigned int send_vs_callid_avp =
@@ -359,6 +361,7 @@ static param_export_t params[] = {
 	{"scscf_name", PARAM_STR, &scscf_name_str}, //TODO: need to set this to default
 	{"store_profile_dereg", PARAM_INT, &store_data_on_dereg},
 	{"sar_on_unreg_expiry", PARAM_INT, &sar_on_unreg_expiry},
+	{"sar_per_impi", PARAM_INT, &sar_per_impi},
 	{"cxdx_forced_peer", PARAM_STR, &cxdx_forced_peer},
 	{"cxdx_dest_realm", PARAM_STR, &cxdx_dest_realm},
 	{"subscription_default_expires", PARAM_INT, &subscription_default_expires},

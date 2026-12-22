@@ -50,6 +50,7 @@
 
 extern str scscf_name_str;
 extern int sar_on_unreg_expiry;
+extern int sar_per_impi;
 
 void ul_impu_inserted(impurecord_t *r, ucontact_t *c, int type, void *param)
 {
@@ -139,6 +140,117 @@ static void ul_impu_unreg_expired(impurecord_t *r)
 	r->reg_state = IMPU_NOT_REGISTERED;
 }
 
+void set_impu_owner(impurecord_t *r, str *impi)
+{
+	str owner = {0, 0};
+
+	if(impi->len <= 0 || STR_EQ(r->private_identity, *impi))
+		return;
+	if(shm_str_dup(&owner, impi) < 0) {
+		LM_ERR("no more shm memory, <%.*s> stays with the IMPI <%.*s>\n",
+				r->public_identity.len, r->public_identity.s,
+				r->private_identity.len, r->private_identity.s);
+		return;
+	}
+	if(r->private_identity.s)
+		shm_free(r->private_identity.s);
+	r->private_identity = owner;
+}
+
+/* TS 29.228 6.1.2.1: for a shared Public User Identity the S-CSCF informs the
+ * HSS for each Private User Identity that is de-registered. A contact has
+ * expired: if it was the last one of its IMPI and another IMPI remains, send
+ * the SAR for it now. The last IMPI is left to ul_impu_removed(), which runs
+ * when the record has no contact any more and takes the owner of the record.
+ * Contacts can expire in the same timer run: those behind c in the list are
+ * still to come, those before it are done.
+ * Without a known IMPI nothing can be told apart, nothing is sent then.
+ * Runs in the usrloc timer with the domain slot of r locked and no contact
+ * slot. A REGISTER changes state and IMPI of a contact under its slot lock:
+ * read both under that lock, one slot at a time, and work on copies. */
+static void ul_impi_expired(impurecord_t *r, ucontact_t *c)
+{
+	impu_contact_t *link;
+	ucontact_t *other;
+	str expired = STR_NULL;
+	str remaining = STR_NULL;
+	int behind = 0;
+	int counts, same, failed;
+
+	if(!r->is_primary || r->reg_state != IMPU_REGISTERED)
+		return;
+
+	failed = 0;
+	ul.lock_contact_slot_i(c->sl);
+	/* a REGISTER can have refreshed the contact meanwhile */
+	if(c->state == CONTACT_EXPIRE_PENDING_NOTIFY && c->private_identity.len > 0)
+		failed = pkg_str_dup(&expired, &c->private_identity) < 0;
+	ul.unlock_contact_slot_i(c->sl);
+	if(failed)
+		LM_ERR("no SAR for the expired contact <%.*s> of <%.*s>\n", c->c.len,
+				c->c.s, r->public_identity.len, r->public_identity.s);
+	if(!expired.s)
+		return;
+
+	for(link = r->linked_contacts.head; link; link = link->next) {
+		other = link->contact;
+		if(other == c) {
+			behind = 1;
+			continue;
+		}
+		same = 0;
+		ul.lock_contact_slot_i(other->sl);
+		counts = other->state == CONTACT_VALID
+				 || (behind && other->state == CONTACT_EXPIRE_PENDING_NOTIFY);
+		if(counts) {
+			same = other->private_identity.len <= 0
+				   || STR_EQ(other->private_identity, expired);
+			if(!same && !remaining.s)
+				failed = pkg_str_dup(&remaining, &other->private_identity) < 0;
+		}
+		ul.unlock_contact_slot_i(other->sl);
+		if(same) {
+			LM_DBG("IMPI <%.*s> may still have a contact for <%.*s>, no "
+				   "SAR\n",
+					expired.len, expired.s, r->public_identity.len,
+					r->public_identity.s);
+			goto done;
+		}
+		if(failed) {
+			LM_ERR("no SAR for the expired IMPI <%.*s> of <%.*s>\n",
+					expired.len, expired.s, r->public_identity.len,
+					r->public_identity.s);
+			goto done;
+		}
+	}
+
+	/* send_sar_on_delete is off after a de-registration by the UE:
+	 * ul_impu_removed() would stay silent about this IMPI */
+	if(remaining.s || !r->send_sar_on_delete) {
+		LM_INFO("last contact of <%.*s> for <%.*s> expired: SAR with "
+				"Server-Assignment-Type %d (%s)\n",
+				expired.len, expired.s, r->public_identity.len,
+				r->public_identity.s, AVP_IMS_SAR_TIMEOUT_DEREGISTRATION,
+				nw_dereg_type_name(AVP_IMS_SAR_TIMEOUT_DEREGISTRATION));
+		if(cxdx_send_sar(NULL, r->public_identity, expired, scscf_name_str,
+				   AVP_IMS_SAR_TIMEOUT_DEREGISTRATION,
+				   AVP_IMS_SAR_USER_DATA_NOT_AVAILABLE, 0)
+				< 0)
+			LM_ERR("SAR not sent, the HSS keeps the IMPI <%.*s> as "
+				   "registered for the IMPU <%.*s>: Server-Assignment-Type %d "
+				   "(%s)\n",
+					expired.len, expired.s, r->public_identity.len,
+					r->public_identity.s, AVP_IMS_SAR_TIMEOUT_DEREGISTRATION,
+					nw_dereg_type_name(AVP_IMS_SAR_TIMEOUT_DEREGISTRATION));
+	}
+	set_impu_owner(r, remaining.s ? &remaining : &expired);
+
+done:
+	pkg_free(expired.s);
+	if(remaining.s)
+		pkg_free(remaining.s);
+}
+
 void ul_impu_removed(impurecord_t *r, ucontact_t *c, int type, void *param)
 {
 	/* TS 29.229 6.3.15 Server-Assignment-Type:
@@ -221,6 +333,9 @@ void ul_contact_changed(impurecord_t *r, ucontact_t *c, int type, void *param)
 
 	LM_DBG("Received notification of type %d on contact Address <%.*s>\n", type,
 			c->c.len, c->c.s);
+
+	if(sar_per_impi && type == UL_IMPU_EXPIRE_CONTACT)
+		ul_impi_expired(r, c);
 
 	if(!r->shead) {
 		LM_DBG("There are no subscriptions for this IMPU therefore breaking "

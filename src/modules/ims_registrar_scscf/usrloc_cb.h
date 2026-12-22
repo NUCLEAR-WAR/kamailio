@@ -47,6 +47,10 @@
 
 #include "../ims_usrloc_scscf/usrloc.h"
 
+/*! \brief Make impi the owner of the record: the IMPI a later network
+ * de-registration names to the HSS. The domain slot must be locked. */
+void set_impu_owner(impurecord_t *r, str *impi);
+
 void ul_impu_removed(impurecord_t *r, ucontact_t *c, int type, void *param);
 
 void ul_impu_inserted(impurecord_t *r, ucontact_t *c, int type, void *param);

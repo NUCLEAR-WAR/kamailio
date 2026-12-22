@@ -227,6 +227,18 @@ void async_cdp_callback(
 			goto error;
 		}
 
+		/* TS 29.228 6.1.2.1: with STORE_SERVER_NAME the HSS can decide not to
+		 * keep the S-CSCF name. It has done the de-registration and says so
+		 * with this Experimental-Result, which is a success. */
+		if(rc == -1
+				&& experimental_rc
+						   == RC_IMS_DIAMETER_SUCCESS_SERVER_NAME_NOT_STORED
+				&& data->sar_assignment_type
+						   == AVP_IMS_SAR_USER_DEREGISTRATION_STORE_SERVER_NAME) {
+			LM_DBG("de-registered, the HSS does not keep the S-CSCF name\n");
+			rc = AAA_SUCCESS;
+		}
+
 		/* TS 29.228 6.1.2.1, TS 23.380 4.3.2: an UNREGISTERED_USER SAR for an
 		 * identity the HSS holds as registered is answered with the profile,
 		 * the restoration information and Experimental-Result
@@ -430,6 +442,7 @@ int cxdx_send_sar(struct sip_msg *msg, str public_identity,
 	struct hdr_field *hdr;
 	str call_id;
 	int restoration_info_sent = 0;
+	AAAReturnCode sent;
 
 	session = cdpb.AAACreateSession(0);
 
@@ -548,11 +561,17 @@ int cxdx_send_sar(struct sip_msg *msg, str public_identity,
 	}
 
 	if(cxdx_forced_peer.len)
-		cdpb.AAASendMessageToPeer(sar, &cxdx_forced_peer,
+		sent = cdpb.AAASendMessageToPeer(sar, &cxdx_forced_peer,
 				(void *)async_cdp_callback, (void *)transaction_data);
 	else
-		cdpb.AAASendMessage(
+		sent = cdpb.AAASendMessage(
 				sar, (void *)async_cdp_callback, (void *)transaction_data);
+
+	/* CDP has freed the SAR if it was not sent. With transaction data the
+	 * callback may still come with a timeout and use it: the caller must not
+	 * free it, so this is only reported without. */
+	if(!sent && !transaction_data)
+		return -1;
 
 	return 0;
 
